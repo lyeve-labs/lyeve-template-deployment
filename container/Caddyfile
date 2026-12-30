@@ -6,8 +6,11 @@
 		# address and appends the visitor to X-Forwarded-For. Reading that
 		# header from the right skips the private hops and lands on the
 		# visitor, so nobody can choose their own address.
-		trusted_proxies static private_ranges 100.64.0.0/10
+		trusted_proxies static private_ranges 100.64.0.0/10 169.254.0.0/16
 		trusted_proxies_strict
+		# Some hosts put a public address of their own last and name the
+		# visitor in another header, which CLIENT_IP_HEADER names.
+		client_ip_headers {$CLIENT_IP_HEADERS}
 	}
 }
 

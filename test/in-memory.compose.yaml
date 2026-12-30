@@ -2,7 +2,8 @@
 # a test run leaves no data behind.
 services:
   db:
-    volumes: !reset []
+    volumes: !override
+      - ../database/create-user.sh:/docker-entrypoint-initdb.d/create-user.sh:ro
     tmpfs: [/var/lib/postgresql/data]
   engine:
     volumes: !reset []

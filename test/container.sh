@@ -45,30 +45,39 @@ code() { call "$@" -o /dev/null -w '%{http_code}'; }
 ready() {
   for _ in $(seq 60); do
     [ "$(code "$1" /readyz 2>/dev/null)" = 200 ] && return 0
+    [ "$(docker inspect -f '{{.State.Running}}' "$PREFIX-$1")" = true ] || break
     sleep 1
   done
-  bad "$1 becomes ready" "no 200 from /readyz in 60 seconds"
+  bad "$1 becomes ready" "it stopped, or /readyz gave no 200 in 60 seconds"
   docker logs "$PREFIX-$1" 2>&1 | tail -20
   return 1
+}
+# limited <name> <check> [curl args]: 25 quick requests, of which some have to
+# answer 429. An N in an argument becomes the request's number.
+limited() {
+  local name="$1" what="$2" n=0 i; shift 2
+  for i in $(seq 25); do [ "$(code "$name" /.well-known/jwks.json "${@//N/$i}")" = 429 ] && n=$((n + 1)); done
+  if [ "$n" -gt 0 ]; then ok "$what ($n of 25)"; else bad "$what" "no 429 in 25 requests"; fi
 }
 token_of() { docker logs "$PREFIX-$1" 2>&1 | sed -n 's/.*setup_token=\([0-9a-f]*\).*/\1/p' | tail -1; }
 
 docker build -q -t "$IMAGE" container >/dev/null || { echo "the image does not build"; exit 1; }
 docker network create "$NET" >/dev/null
+docker build -q -t "$IMAGE-db" database >/dev/null || { echo "the database image does not build"; exit 1; }
 docker run -d --name "$PREFIX-db" --network "$NET" --tmpfs /var/lib/postgresql/data \
-  -e POSTGRES_USER=lyeve -e POSTGRES_PASSWORD=lyeve-test -e POSTGRES_DB=console \
-  postgres:16-alpine >/dev/null
+  -e POSTGRES_PASSWORD=lyeve-test "$IMAGE-db" >/dev/null
 for _ in $(seq 30); do
-  docker exec "$PREFIX-db" psql -U lyeve -d console -c 'select 1' >/dev/null 2>&1 && break
+  docker exec "$PREFIX-db" pg_isready -qh 127.0.0.1 -U lyeve -d lyeve && break
   sleep 1
 done
 for name in engine content; do
-  docker exec "$PREFIX-db" psql -qU lyeve -d console -c "create database $name" >/dev/null
+  docker exec "$PREFIX-db" psql -qU postgres -c "create database $name owner lyeve"
 done
 
-start console -e "DATABASE_URL=$(db console)"
+start console -e "DATABASE_URL=$(db lyeve)"
 start engine -e "DATABASE_URL=$(db engine)" -e LYEVE_RUN=engine -e RATE_LIMIT_RPS=3 -e RATE_LIMIT_BURST=3
-start content -e "DATABASE_URL=$(db content)" -e LYEVE_RUN=content
+start content -e "DATABASE_URL=$(db content)" -e LYEVE_RUN=content -e RATE_LIMIT_RPS=3 -e RATE_LIMIT_BURST=3 \
+  -e CLIENT_IP_HEADER=Fly-Client-IP
 
 echo "== engine and console"
 if ready console; then
@@ -93,12 +102,18 @@ if ready console; then
 
   # A host with no disk starts each deploy from the image alone.
   docker rm -f "$PREFIX-console" >/dev/null
-  start console -e "DATABASE_URL=$(db console)"
+  start console -e "DATABASE_URL=$(db lyeve)"
   if ready console; then
     is "the signing key survives a deploy with no disk" "$(call console /.well-known/jwks.json | jq -r '.keys[0].kid')" "$kid"
     is "a session from before the deploy still works" "$(code console /api/admin/schemas/note -H "Authorization: Bearer $token")" 200
     is "the console page answers a signed-out visitor" "$(code console /login)" 200
   fi
+  docker exec "$PREFIX-console" sh -c 'cat /var/lib/lyeve/jwt_key.json' | jq -r .kid >"$work/kid"
+  changed="$(docker run --rm --network "$NET" --entrypoint sh -e "LYEVE_SECRET=$SECRET" -e DATABASE_URL=postgres://nobody@127.0.0.1:1/x "$IMAGE" -c '
+    timeout 3 node /opt/lyeve/start.mjs >/dev/null 2>&1; cat /var/lib/lyeve/jwt_key.json
+    LYEVE_SECRET="another-$LYEVE_SECRET" timeout 3 node /opt/lyeve/start.mjs >/dev/null 2>&1; cat /var/lib/lyeve/jwt_key.json' | jq -r .kid)"
+  is "the same secret makes the same key" "$(echo "$changed" | head -1)" "$(cat "$work/kid")"
+  is "another secret replaces the key on a disk" "$(echo "$changed" | sort -u | wc -l)" 2
   is "the engine does not run as root" \
     "$(docker exec "$PREFIX-console" sh -c 'for p in /proc/[0-9]*; do case "$(tr "\0" " " <"$p/cmdline")" in /opt/lyeve/lyeve*) awk "/^Uid/{print \$2}" "$p/status";; esac; done')" 65532
   echo "      memory after start: $(docker stats --no-stream --format '{{.MemUsage}}' "$PREFIX-console")"
@@ -108,22 +123,30 @@ echo "== engine alone"
 if ready engine; then
   is "the Admin API answers" "$(code engine /api/admin/setup -H 'X-Forwarded-For: 203.0.113.1')" 200
   is "no console answers" "$(code engine /setup -H 'X-Forwarded-For: 203.0.113.1')" 404
-  sleep 2
-  limited="$(for _ in $(seq 25); do code engine /.well-known/jwks.json -H 'X-Forwarded-For: 203.0.113.7'; echo; done | grep -c 429)"
-  if [ "$limited" -gt 0 ]; then ok "one busy visitor is limited ($limited of 25)"; else bad "one busy visitor is limited" "no 429 in 25 requests"; fi
+  limited engine "one busy visitor is limited" -H 'X-Forwarded-For: 203.0.113.7'
   is "another visitor is not" "$(code engine /.well-known/jwks.json -H 'X-Forwarded-For: 203.0.113.8')" 200
-  limited="$(for i in $(seq 25); do code engine /.well-known/jwks.json -H "X-Forwarded-For: 198.51.100.$i, 203.0.113.9"; echo; done | grep -c 429)"
-  if [ "$limited" -gt 0 ]; then ok "a made-up X-Forwarded-For does not escape the limit"; else bad "a made-up X-Forwarded-For does not escape the limit" "no 429 in 25 requests"; fi
+  limited engine "a made-up X-Forwarded-For does not escape the limit" -H 'X-Forwarded-For: 198.51.100.N, 203.0.113.9'
 fi
 
 echo "== Content API alone"
+n=20
 if ready content; then
-  is "the Content API answers" "$(code content /.well-known/jwks.json)" 200
+  is "the Content API answers" "$(code content /.well-known/jwks.json -H 'Fly-Client-IP: 203.0.113.1')" 200
+  # Fly.io, Render and DigitalOcean put a public address of their own last.
+  hop='X-Forwarded-For: 203.0.113.7, 66.241.124.1'
+  limited content "behind a public proxy, one busy visitor is limited" -H 'Fly-Client-IP: 203.0.113.7' -H "$hop"
+  is "behind a public proxy, another visitor is not" \
+    "$(code content /.well-known/jwks.json -H 'Fly-Client-IP: 203.0.113.8' -H "$hop")" 200
   for path in /api/admin/setup /api/admin /api//admin/setup /api/%61dmin/setup /API/admin/setup /api/v1/../admin/setup; do
-    got="$(code content "$path" --path-as-is)"
+    got="$(code content "$path" --path-as-is -H "Fly-Client-IP: 203.0.113.$((n += 1))")"
     case "$got" in 401 | 404) ok "the Admin API is closed at $path ($got)" ;; *) bad "the Admin API is closed at $path" "$got" ;; esac
   done
 fi
+
+echo "== the bundled database"
+is "the engine's user is no superuser" "$(docker exec "$PREFIX-db" psql -U postgres -Atc "select rolsuper from pg_roles where rolname = 'lyeve'")" f
+is "nobody signs in as postgres over the network" \
+  "$(docker exec -e PGPASSWORD=lyeve-test "$PREFIX-db" psql -h "$PREFIX-db" -U postgres -Atc 'select 1' 2>/dev/null | grep -c 1)" 0
 
 echo "== a wrong setup says so"
 said() { docker run --rm --network "$NET" "${@:2}" "$IMAGE" 2>&1 | grep -c "$1"; }

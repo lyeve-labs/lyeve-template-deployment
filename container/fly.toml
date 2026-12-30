@@ -9,6 +9,8 @@ primary_region = "iad"
 [env]
   LYEVE_RUN = "console"
   PORT = "8080"
+  # The visitor's address. Fly.io puts the app's own last in X-Forwarded-For.
+  CLIENT_IP_HEADER = "Fly-Client-IP"
 
 [mounts]
   source = "lyeve_state"

@@ -2,7 +2,7 @@
 // all of them when one ends, so the host restarts the container as a whole.
 import { spawn } from 'node:child_process';
 import { createPrivateKey, createPublicKey, createHash, hkdfSync } from 'node:crypto';
-import { chownSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chownSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const ENGINE_USER = 65532;
@@ -57,6 +57,7 @@ if (publicURL) {
 }
 
 env.STORAGE_LOCAL_PATH = `${STATE_DIR}/uploads`;
+const ownKeyFile = env.JWT_KEY_PATH !== undefined;
 env.JWT_KEY_PATH ??= `${STATE_DIR}/jwt_key.json`;
 
 const root = process.getuid() === 0;
@@ -70,7 +71,8 @@ for (const dir of [STATE_DIR, env.STORAGE_LOCAL_PATH, dirname(env.JWT_KEY_PATH)]
 
 // The key that signs sign-in tokens. Deriving it from JWT_SECRET keeps it the
 // same on a host with no disk, where a random one would change at every start.
-if (!existsSync(env.JWT_KEY_PATH)) {
+// It is written each time, so a new secret retires the old key on a disk too.
+if (!ownKeyFile) {
   const seed = derive(env.JWT_SECRET, 'token signing key');
   const pkcs8 = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]);
   const key = createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
@@ -82,6 +84,7 @@ if (!existsSync(env.JWT_KEY_PATH)) {
     kid: createHash('sha256').update(publicKey).digest().subarray(0, 8).toString('base64url'),
     created_at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
   };
+  rmSync(env.JWT_KEY_PATH, { force: true });
   writeFileSync(env.JWT_KEY_PATH, JSON.stringify(file, null, 2), { mode: 0o600 });
   if (root) chownSync(env.JWT_KEY_PATH, ENGINE_USER, ENGINE_USER);
 }
@@ -152,5 +155,11 @@ if (env.LYEVE_RUN === 'console') {
 
 run('the proxy', 'caddy', ['run', '--config', '/opt/lyeve/Caddyfile', '--adapter', 'caddyfile'], {
   ...as(CONSOLE_USER),
-  env: { PATH: env.PATH, HOME: '/tmp', PORT: PORT ?? '8080', LYEVE_RUN: env.LYEVE_RUN },
+  env: {
+    PATH: env.PATH,
+    HOME: '/tmp',
+    PORT: PORT ?? '8080',
+    LYEVE_RUN: env.LYEVE_RUN,
+    CLIENT_IP_HEADERS: [...new Set([env.CLIENT_IP_HEADER, 'X-Forwarded-For'])].join(' ').trim(),
+  },
 });

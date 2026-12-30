@@ -16,18 +16,11 @@ services:
         condition: service_healthy
 
   db:
-    image: postgres:16-alpine
+    build: ../database
     environment:
-      POSTGRES_USER: lyeve
       POSTGRES_PASSWORD: ${SERVICE_PASSWORD_64_DB}
-      POSTGRES_DB: lyeve
     volumes:
       - db-data:/var/lib/postgresql/data
-    healthcheck:
-      test: [CMD-SHELL, pg_isready -U lyeve -d lyeve]
-      interval: 5s
-      timeout: 5s
-      retries: 20
 
 volumes:
   state:

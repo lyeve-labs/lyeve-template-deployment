@@ -183,7 +183,7 @@
         "osProfile": {
           "computerName": "lyeve",
           "adminUsername": "lyeve",
-          "customData": "[base64(format('#!/bin/bash\nexport LYEVE_DOMAIN=''{0}''\nexport LYEVE_RUN=''{1}''\nexport DATABASE_URL=''{2}''\n\nset -euo pipefail\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -q\napt-get install -yq curl openssl docker.io docker-compose-v2\nmkdir -p /opt/lyeve\ncurl -fsSL https://github.com/lyeve-labs/lyeve-template-deployment/archive/refs/heads/main.tar.gz | tar -xz -C /opt/lyeve --strip-components=1\n/opt/lyeve/vm/setup.sh\n', variables('name'), parameters('run'), parameters('databaseUrl')))]",
+          "customData": "[base64(format('#!/bin/bash\nexport LYEVE_DOMAIN=''{0}''\nexport LYEVE_RUN=''{1}''\nexport DATABASE_URL=''{2}''\n\nset -euo pipefail\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -q\napt-get install -yq curl git openssl docker.io docker-compose-v2\ngit clone -q --depth 1 https://github.com/lyeve-labs/lyeve-template-deployment.git /opt/lyeve\n/opt/lyeve/vm/setup.sh\n', variables('name'), parameters('run'), parameters('databaseUrl')))]",
           "linuxConfiguration": {
             "disablePasswordAuthentication": true,
             "ssh": {

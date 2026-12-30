@@ -30,6 +30,10 @@ services:
         value: require
       - key: PORT
         value: "10000"
+      # Render's edge names the visitor here. The last address it adds to
+      # X-Forwarded-For is one of its own.
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
 
 databases:
   - name: lyeve-db

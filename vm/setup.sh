@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Configures LyEve on this server and starts it. Run it again after a change:
-# it keeps every secret it wrote before.
+# it keeps every value in .env that no option replaces, and leaves the file from
+# before as .env.bak.
 #
 #   ./setup.sh [--domain NAME] [--run console|engine|content] [--database-url URL]
 #
@@ -18,16 +19,29 @@ cd "$(dirname "$0")"
 
 fail() { echo "setup.sh: $1" >&2; exit 1; }
 
-# The file from an earlier run fills in whatever this one leaves out.
+names=(LYEVE_DOMAIN LYEVE_RUN DATABASE_URL DB_PASSWORD JWT_SECRET ENCRYPTION_KEY
+  LYEVE_AUDIT_HMAC_KEY LYEVE_CONSOLE_KEY LYEVE_SETUP_TOKEN LYEVE_LICENSE_KEY CORS_ORIGINS
+  RATE_LIMIT_RPS LYEVE_SUBNET HTTP_PORT HTTPS_PORT PRIVATE_PORT)
+written=(COMPOSE_PROFILES LYEVE_CONSOLE_URL) # worked out below on every run
+others=()
+
+# What .env holds wins over the shell, so a variable the shell happens to export
+# never replaces a key. The first run has no file, and takes the shell's values.
 if [ -f .env ]; then
-  while IFS='=' read -r name value; do
-    value="${value#\'}"
-    case "$name" in '' | \#*) ;; *) [ -n "${!name:-}" ] || printf -v "$name" '%s' "${value%\'}" ;; esac
+  while IFS= read -r line || [ -n "$line" ]; do
+    name="${line%%=*}"
+    if [[ " ${names[*]} " == *" $name "* ]]; then
+      value="${line#*=}"
+      case "$value" in \'*\' | \"*\") value="${value:1:-1}" ;; esac
+      printf -v "$name" '%s' "$value"
+    elif [[ " ${written[*]} " != *" $name "* ]]; then
+      others+=("$line")
+    fi
   done <.env
 fi
 
 while [ $# -gt 0 ]; do
-  [ $# -ge 2 ] || { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+  [ $# -ge 2 ] || { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
   case "$1" in
     --domain) LYEVE_DOMAIN="$2" ;;
     --run) LYEVE_RUN="$2" ;;
@@ -43,6 +57,10 @@ docker compose version >/dev/null 2>&1 || fail "the Docker Compose plugin is not
 LYEVE_RUN="${LYEVE_RUN:-console}"
 case "$LYEVE_RUN" in console | engine | content) ;; *) fail "--run takes console, engine or content" ;; esac
 
+host='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$'
+if [ -n "${LYEVE_DOMAIN:-}" ] && ! [[ "$LYEVE_DOMAIN" =~ $host && "$LYEVE_DOMAIN" =~ [A-Za-z] ]]; then
+  fail "--domain takes a name such as cms.example.com, with no https:// and no path"
+fi
 if [ -z "${LYEVE_DOMAIN:-}" ]; then
   address="$(curl -4fsS -m 10 https://checkip.amazonaws.com)" || fail "could not read this server's address, so pass --domain"
   LYEVE_DOMAIN="${address//./-}.sslip.io"
@@ -56,7 +74,6 @@ LYEVE_AUDIT_HMAC_KEY="${LYEVE_AUDIT_HMAC_KEY:-$(random)}"
 LYEVE_CONSOLE_KEY="${LYEVE_CONSOLE_KEY:-$(random)}"
 LYEVE_SETUP_TOKEN="${LYEVE_SETUP_TOKEN:-$(random)}"
 
-case "${DATABASE_URL:-}" in *\'*) fail "write the ' in the database URL as %27" ;; esac
 own_database="postgres://lyeve:$DB_PASSWORD@db:5432/lyeve?sslmode=require"
 DATABASE_URL="${DATABASE_URL:-$own_database}"
 profiles=()
@@ -67,15 +84,18 @@ COMPOSE_PROFILES="$(IFS=,; echo "${profiles[*]}")"
 export LYEVE_CONSOLE_URL=""
 [ "$LYEVE_RUN" = console ] && LYEVE_CONSOLE_URL="https://$LYEVE_DOMAIN"
 
+for name in "${names[@]}"; do
+  case "${!name:-}" in *\'*) fail "$name holds a ' character. In a URL, write it as %27" ;; esac
+done
+
 # Quoted, so Compose does not read a $ in a password as a variable.
 umask 077
+[ ! -f .env ] || cp .env .env.bak
 {
-  for name in LYEVE_DOMAIN LYEVE_RUN COMPOSE_PROFILES DATABASE_URL DB_PASSWORD JWT_SECRET \
-    ENCRYPTION_KEY LYEVE_AUDIT_HMAC_KEY LYEVE_CONSOLE_KEY LYEVE_SETUP_TOKEN LYEVE_CONSOLE_URL \
-    LYEVE_LICENSE_KEY CORS_ORIGINS RATE_LIMIT_RPS LYEVE_SUBNET HTTP_PORT HTTPS_PORT PRIVATE_PORT; do
-    [ -n "${!name:-}" ] && printf "%s='%s'\n" "$name" "${!name}"
+  for name in "${names[@]}" "${written[@]}"; do
+    [ -z "${!name:-}" ] || printf "%s='%s'\n" "$name" "${!name}"
   done
-  true
+  [ ${#others[@]} -eq 0 ] || printf '%s\n' "${others[@]}"
 } >.env.new
 mv .env.new .env
 

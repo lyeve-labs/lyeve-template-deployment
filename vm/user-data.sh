@@ -11,8 +11,7 @@ export DATABASE_URL=''
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -yq curl openssl docker.io docker-compose-v2
-mkdir -p /opt/lyeve
-curl -fsSL https://github.com/lyeve-labs/lyeve-template-deployment/archive/refs/heads/main.tar.gz |
-  tar -xz -C /opt/lyeve --strip-components=1
+apt-get install -yq curl git openssl docker.io docker-compose-v2
+# Google Cloud runs this at every start.
+[ -d /opt/lyeve ] || git clone -q --depth 1 https://github.com/lyeve-labs/lyeve-template-deployment.git /opt/lyeve
 /opt/lyeve/vm/setup.sh

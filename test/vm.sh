@@ -12,7 +12,7 @@ PUBLIC="https://$DOMAIN:$HTTPS_PORT"
 PRIVATE="http://localhost:$PRIVATE_PORT"
 PASSWORD='Correct-horse-41-staple'
 work="$(mktemp -d)"
-cp -R vm "$work/vm"
+cp -R vm database "$work/"
 cp test/in-memory.compose.yaml "$work/vm/"
 export COMPOSE_FILE=compose.yaml:in-memory.compose.yaml
 fails=0
@@ -29,12 +29,19 @@ setup() {
   "$work/vm/setup.sh" "$@" >"$work/out" 2>&1 && return 0
   echo "FAIL  setup.sh $*"; tail -20 "$work/out"; fails=$((fails + 1)); return 1
 }
+kept() { grep -E '^(DATABASE_URL|DB_PASSWORD|JWT_SECRET|ENCRYPTION_KEY|LYEVE_(AUDIT_HMAC|CONSOLE)_KEY|LYEVE_SETUP_TOKEN)=' "$1" | sha256sum; }
 # form <origin> <path> <fields...>: a console form, as a browser on that origin sends it.
 form() {
   local origin="$1" path="$2"; shift 2
   get "$origin$path" -H "Origin: $origin" -H 'Accept: application/json' -H 'x-sveltekit-action: true' -c "$work/jar" "$@" >/dev/null
   jq -r .type "$work/body" 2>/dev/null
 }
+
+echo "== values setup.sh refuses"
+for bad in http://cms.example.com cms.example.com/admin "cms'example.com" 'a b.com'; do
+  "$work/vm/setup.sh" --domain "$bad" >/dev/null 2>&1
+  is "--domain $bad" "$?:$(ls "$work/vm/.env" 2>/dev/null)" 1:
+done
 
 echo "== everything on the server"
 if setup --domain "$DOMAIN"; then
@@ -45,18 +52,27 @@ if setup --domain "$DOMAIN"; then
     "$(form "$PUBLIC" '/setup?/create' -F "setup_token=$token" -F email=admin@example.test \
       -F "password=$PASSWORD" -F "confirm_password=$PASSWORD" -F "confirm=$PASSWORD")" redirect
   is "only its owner reads .env" "$(stat -c %a "$work/vm/.env")" 600
-  secrets="$(grep -E 'SECRET|KEY|PASSWORD|TOKEN' "$work/vm/.env" | sha256sum)"
+  secrets="$(kept "$work/vm/.env")"
+  is "the engine is no superuser in the database" \
+    "$(cd "$work/vm" && docker compose exec -T db psql -U postgres -Atc "select rolsuper from pg_roles where rolname = 'lyeve'")" f
 fi
 
 echo "== the Content API alone in public"
+# Keys a shell happens to export, and a line a person added by hand.
+export ENCRYPTION_KEY=0000000000000000000000000000000000000000 DATABASE_URL=postgres://other/db
+printf 'MY_NOTE=kept\nLYEVE_LICENSE_KEY="abc"' >>"$work/vm/.env"
 if setup --run content; then
+  unset ENCRYPTION_KEY DATABASE_URL
+  is "a line added by hand stays" "$(grep -c '^MY_NOTE=kept$' "$work/vm/.env")" 1
+  is "a last line with no newline is read, without its quotes" "$(grep '^LYEVE_LICENSE_KEY' "$work/vm/.env")" "LYEVE_LICENSE_KEY='abc'"
+  is "the file from before is kept" "$(stat -c %a "$work/vm/.env.bak")" 600
   is "the Content API answers" "$(get "$PUBLIC/.well-known/jwks.json")" 200
   is "the Admin API is closed" "$(get "$PUBLIC/api/admin/setup")" 404
   is "the console is closed" "$(get "$PUBLIC/login")" 404
   is "the console answers on the server itself" "$(get "$PRIVATE/login")" 200
   is "the administrator signs in there" "$(form "$PRIVATE" /login -F email=admin@example.test -F "password=$PASSWORD")" redirect
   is "and opens the dashboard" "$(get "$PRIVATE/admin" -b "$work/jar")" 200
-  is "the second run kept every secret" "$(grep -E 'SECRET|KEY|PASSWORD|TOKEN' "$work/vm/.env" | sha256sum)" "$secrets"
+  is "no secret changed, whatever the shell exports" "$(kept "$work/vm/.env")" "$secrets"
   is "the private port is on loopback only" "$(cd "$work/vm" && docker compose port proxy 8080)" "127.0.0.1:$PRIVATE_PORT"
 fi
 

@@ -31,7 +31,8 @@ For several replicas and failover, use [Kubernetes](https://lyeve.com/docs/deplo
 
 With `content`, create the first administrator before you close the Admin API: start with
 `console` or `engine`, finish the setup, then change the value. On a server, the console and the
-Admin API stay open to an SSH tunnel.
+Admin API stay open to an SSH tunnel. The Content API keeps its own sign-in,
+`POST /api/v1/auth/token`, so a strong password still matters.
 
 There are two ways to run the parts:
 
@@ -51,6 +52,9 @@ There are two ways to run the parts:
 
 Then keep a copy of the secret. `LYEVE_SECRET` is the value every other key is made from, and
 stored secrets cannot be read without it. On a server the copy to keep is `vm/.env`.
+
+A new `LYEVE_SECRET` signs everyone out and changes `ENCRYPTION_KEY` with it. When the old value
+has leaked, set the old `ENCRYPTION_KEY` by its own name first, so stored secrets stay readable.
 
 ## Hosts in detail
 
@@ -82,7 +86,8 @@ right away. It depends on a free outside service, so use your own name for anyth
 | A backup of the database | `docker compose exec -T db pg_dump -U lyeve lyeve > lyeve.sql` |
 | A newer release | `git pull`, then `./setup.sh` |
 
-`setup.sh` keeps every secret it wrote before, so you can run it again at any time.
+`setup.sh` keeps every value in `.env` that no option replaces, and leaves the file from before as
+`.env.bak`. You can run it again at any time.
 
 ### AWS
 
@@ -97,14 +102,25 @@ aws cloudformation describe-stacks --stack-name lyeve --query 'Stacks[0].Outputs
 The last command prints the address, and the command that reads the setup token. To set a value,
 add `--parameter-overrides Domain=cms.example.com Run=content`. The account needs a default VPC.
 
-Change settings later with `setup.sh` on the server. A stack update can find a newer Ubuntu image
-and start an empty server in place of yours. The old server and its disk are kept when that
-happens.
+With `Run=content`, the `PrivateConsole` output holds the command that opens the console on your own
+computer.
+
+Change settings later with `setup.sh` on the server, and grow the disk on its EBS volume. A stack
+update with another `DiskSize`, or one that finds a newer Ubuntu image, starts an empty server in
+place of yours. The old server and its disk are kept when that happens.
 
 ### Azure
 
 The button asks for a resource group and an SSH public key. The SSH port stays closed. The
 deployment's outputs hold the address and the command that reads the setup token.
+
+With `run` set to `content`, the console needs an SSH tunnel. Open the port to your own address
+first:
+
+```bash
+az network nsg rule create --resource-group <group> --nsg-name lyeve --name ssh --priority 110 \
+  --destination-port-ranges 22 --access Allow --protocol Tcp --source-address-prefixes <your address>
+```
 
 ### Google Cloud Run
 
@@ -127,11 +143,12 @@ fly launch --copy-config --secret LYEVE_SECRET="$(openssl rand -hex 32)" --secre
 ### Railway
 
 1. In a project, add a service from this repository and set its root directory to `container`.
-2. Add a service from the Docker image `postgres:16`. Give it the variables `POSTGRES_USER=lyeve`,
-   `POSTGRES_DB=lyeve` and a `POSTGRES_PASSWORD`, and a volume at `/var/lib/postgresql/data`. The
-   engine refuses Railway's own Postgres user, because it is the superuser `postgres`.
-3. On the first service, set `LYEVE_SECRET` to `${{secret(64)}}`, `PORT` to `8080`, and
-   `DATABASE_URL` to the second service's private address.
+2. Add a second service from this repository with the root directory `database`. Give it a
+   `POSTGRES_PASSWORD`, and a volume at `/var/lib/postgresql/data`. Railway's own Postgres signs in
+   as `postgres`, which the engine refuses. This one gives the engine a user of its own.
+3. On the first service, set `LYEVE_SECRET` to 32 or more random characters, `PORT` to `8080`,
+   `CLIENT_IP_HEADER` to `X-Real-IP`, and `DATABASE_URL` to
+   `postgres://lyeve:<password>@<database service>.railway.internal:5432/lyeve?sslmode=disable`.
 4. Add a volume at `/var/lib/lyeve`, and set the health check path to `/readyz`.
 5. Generate a domain on port `8080`.
 
@@ -150,6 +167,7 @@ fly launch --copy-config --secret LYEVE_SECRET="$(openssl rand -hex 32)" --secre
 | `LYEVE_SECRET` | Required. 32 or more random characters. A key you set by its own name, such as `ENCRYPTION_KEY`, is used in place of the one made from it |
 | `PUBLIC_URL` | The `https` address people open. Render, Railway and Fly.io name it themselves. Set it for a domain of your own |
 | `LYEVE_RUN` | `console`, `engine` or `content` |
+| `CLIENT_IP_HEADER` | The header in which the host names the visitor. The default is `X-Forwarded-For`, and each host's file here sets its own. With a wrong one, all visitors share one rate limit |
 | `LYEVE_LICENSE_KEY` | Turns on paid features |
 
 The container also passes every [engine setting](https://lyeve.com/docs/reference/configuration/)
@@ -176,8 +194,9 @@ into the repository that holds your site's starter:
 
 Every change runs both ways of running LyEve in Docker, through each value of `LYEVE_RUN`:
 `test/container.sh` and `test/vm.sh`. Each host's file passes that host's own schema or
-validator, except `fly.toml`, whose validator needs an account. No template has been deployed on a
-real account of its host yet. If one fails for you, please
+validator, except `fly.toml`, whose validator needs an account. `vm/user-data.sh` ran from start to
+end on a clean Ubuntu 24.04. No template has been deployed on a real account of its host yet, and
+the site workflows have not run against a host. If one fails for you, please
 [open an issue](https://github.com/lyeve-labs/lyeve-template-deployment/issues).
 
 ## License

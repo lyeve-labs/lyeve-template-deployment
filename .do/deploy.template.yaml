@@ -20,6 +20,9 @@ spec:
       envs:
         - key: LYEVE_RUN
           value: console
+        # The visitor's address. X-Forwarded-For holds App Platform's own.
+        - key: CLIENT_IP_HEADER
+          value: do-connecting-ip
         - key: LYEVE_SECRET
           scope: RUN_TIME
           type: SECRET
