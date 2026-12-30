@@ -1,0 +1,2 @@
+# setup.sh writes every key into vm/.env.
+.env*

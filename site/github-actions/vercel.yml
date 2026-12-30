@@ -1,0 +1,102 @@
+# Builds a builder site and deploys it to Vercel. Copy this file to
+# .github/workflows/vercel.yml in your site's repository, the one that holds
+# the starter.
+#
+# GitHub takes no call from the builder, so four times an hour the workflow
+# compares the engine's last publish with the one the live site shows, and
+# builds only when they differ. A push to main and a run you start by hand
+# always build. Start the first one by hand.
+#
+# Repository variables: LYEVE_ENGINE_URL, LYEVE_SITE_ID, LYEVE_SITE_URL,
+#                       VERCEL_ORG_ID, VERCEL_PROJECT_ID
+# Repository secrets:   LYEVE_API_KEY, LYEVE_REGISTRY_KEY, VERCEL_TOKEN
+name: vercel
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "4,19,34,49 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vercel
+  cancel-in-progress: false
+
+jobs:
+  # This job runs the site's code and its packages.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .node-version
+      # Before the install, so no package of the site runs beside the token.
+      - run: pnpm dlx vercel@69.11.1 pull --yes --environment=production --token="$VERCEL_TOKEN"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+      - run: pnpm install --frozen-lockfile
+
+      - id: check
+        name: Check for a new publish
+        run: node scripts/pages-check.mjs
+        env:
+          LYEVE_ENGINE_URL: ${{ vars.LYEVE_ENGINE_URL }}
+          LYEVE_SITE_ID: ${{ vars.LYEVE_SITE_ID }}
+          LYEVE_API_KEY: ${{ secrets.LYEVE_API_KEY }}
+          LYEVE_SITE_URL: ${{ vars.LYEVE_SITE_URL }}
+
+      - name: Build
+        if: steps.check.outputs.build == 'true'
+        run: pnpm dlx vercel@69.11.1 build --prod
+        env:
+          LYEVE_ENGINE_URL: ${{ vars.LYEVE_ENGINE_URL }}
+          LYEVE_SITE_ID: ${{ vars.LYEVE_SITE_ID }}
+          LYEVE_API_KEY: ${{ secrets.LYEVE_API_KEY }}
+          LYEVE_REGISTRY_KEY: ${{ secrets.LYEVE_REGISTRY_KEY }}
+          LYEVE_SITE_ENV: production
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.check.outputs.build == 'true'
+        with:
+          name: site
+          path: .vercel/output
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # This job holds the Vercel token and runs none of the site's code.
+  deploy:
+    needs: build
+    if: needs.build.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: .vercel/output
+      - run: pnpm dlx vercel@69.11.1 deploy --prebuilt --prod --token="$VERCEL_TOKEN"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
