@@ -60,7 +60,7 @@ jobs:
 
       - name: Deploy
         if: steps.check.outputs.build == 'true'
-        run: pnpm dlx netlify-cli@27.33.0 deploy --dir=dist/client --prod --no-build
+        run: pnpm --package=netlify-cli@27.33.0 dlx netlify deploy --dir=dist/client --prod --no-build
         env:
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
           NETLIFY_SITE_ID: ${{ vars.NETLIFY_SITE_ID }}
