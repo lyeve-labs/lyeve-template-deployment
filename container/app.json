@@ -1,0 +1,33 @@
+{
+  "name": "lyeve",
+  "env": {
+    "LYEVE_RUN": {
+      "description": "What to run: console (the engine and LyEve Console), engine (no console) or content (the Content API alone)",
+      "value": "console"
+    },
+    "LYEVE_SECRET": {
+      "description": "Every key LyEve uses is made from this value",
+      "generator": "secret"
+    },
+    "DATABASE_URL": {
+      "description": "A PostgreSQL, MySQL or SQL Server database, such as postgres://user:password@host:5432/lyeve?sslmode=require"
+    },
+    "DATABASE_MAX_CONNECTIONS": {
+      "description": "The most database connections to open",
+      "value": "5"
+    }
+  },
+  "options": {
+    "allow-unauthenticated": true,
+    "memory": "1Gi",
+    "cpu": "1",
+    "max-instances": 1
+  },
+  "hooks": {
+    "postcreate": {
+      "commands": [
+        "gcloud run services update \"$K_SERVICE\" --project \"$GOOGLE_CLOUD_PROJECT\" --region \"$GOOGLE_CLOUD_REGION\" --update-env-vars \"PUBLIC_URL=$SERVICE_URL\""
+      ]
+    }
+  }
+}

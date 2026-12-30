@@ -1,0 +1,223 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "LyEve on one virtual machine, with PostgreSQL on it or a database of your own."
+  },
+  "parameters": {
+    "domain": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "The name people open. Point its DNS record at the address output. Empty uses the machine's own cloudapp.azure.com name."
+      }
+    },
+    "run": {
+      "type": "string",
+      "defaultValue": "console",
+      "allowedValues": [
+        "console",
+        "engine",
+        "content"
+      ],
+      "metadata": {
+        "description": "console runs LyEve Console and both APIs, engine leaves the console out, content publishes the Content API alone."
+      }
+    },
+    "databaseUrl": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "A database elsewhere. Empty runs PostgreSQL on the machine."
+      }
+    },
+    "sshPublicKey": {
+      "type": "string",
+      "metadata": {
+        "description": "Azure asks for a key to create the machine. The SSH port stays closed until you open it."
+      }
+    },
+    "vmSize": {
+      "type": "string",
+      "defaultValue": "Standard_B2s"
+    },
+    "diskSizeGB": {
+      "type": "int",
+      "defaultValue": 30,
+      "minValue": 30,
+      "metadata": {
+        "description": "It holds the database and uploaded media."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]"
+    }
+  },
+  "variables": {
+    "label": "[concat('lyeve-', uniqueString(resourceGroup().id))]",
+    "name": "[if(empty(parameters('domain')), concat(variables('label'), '.', parameters('location'), '.cloudapp.azure.com'), parameters('domain'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2024-05-01",
+      "name": "lyeve",
+      "location": "[parameters('location')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "web",
+            "properties": {
+              "priority": 100,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "*",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRanges": [
+                "80",
+                "443"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2024-05-01",
+      "name": "lyeve",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', 'lyeve')]"
+      ],
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.20.0.0/16"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "default",
+            "properties": {
+              "addressPrefix": "10.20.0.0/24",
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'lyeve')]"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2024-05-01",
+      "name": "lyeve",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "publicIPAllocationMethod": "Static",
+        "dnsSettings": {
+          "domainNameLabel": "[variables('label')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2024-05-01",
+      "name": "lyeve",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', 'lyeve')]",
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'lyeve')]"
+      ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "main",
+            "properties": {
+              "subnet": {
+                "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', 'lyeve', 'default')]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', 'lyeve')]"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2024-07-01",
+      "name": "lyeve",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', 'lyeve')]"
+      ],
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "[parameters('vmSize')]"
+        },
+        "storageProfile": {
+          "imageReference": {
+            "publisher": "Canonical",
+            "offer": "ubuntu-24_04-lts",
+            "sku": "server",
+            "version": "latest"
+          },
+          "osDisk": {
+            "createOption": "FromImage",
+            "diskSizeGB": "[parameters('diskSizeGB')]",
+            "deleteOption": "Detach",
+            "managedDisk": {
+              "storageAccountType": "StandardSSD_LRS"
+            }
+          }
+        },
+        "osProfile": {
+          "computerName": "lyeve",
+          "adminUsername": "lyeve",
+          "customData": "[base64(format('#!/bin/bash\nexport LYEVE_DOMAIN=''{0}''\nexport LYEVE_RUN=''{1}''\nexport DATABASE_URL=''{2}''\n\nset -euo pipefail\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -q\napt-get install -yq curl git openssl docker.io docker-compose-v2\ngit clone -q --depth 1 https://github.com/lyeve-labs/lyeve-template-deployment.git /opt/lyeve\n/opt/lyeve/vm/setup.sh\n', variables('name'), parameters('run'), parameters('databaseUrl')))]",
+          "linuxConfiguration": {
+            "disablePasswordAuthentication": true,
+            "ssh": {
+              "publicKeys": [
+                {
+                  "path": "/home/lyeve/.ssh/authorized_keys",
+                  "keyData": "[parameters('sshPublicKey')]"
+                }
+              ]
+            }
+          }
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[resourceId('Microsoft.Network/networkInterfaces', 'lyeve')]"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "url": {
+      "type": "string",
+      "value": "[concat('https://', variables('name'))]"
+    },
+    "address": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', 'lyeve')).ipAddress]"
+    },
+    "setupToken": {
+      "type": "string",
+      "value": "[concat('az vm run-command invoke --resource-group ', resourceGroup().name, ' --name lyeve --command-id RunShellScript --scripts \"grep LYEVE_SETUP_TOKEN /opt/lyeve/vm/.env\"')]"
+    }
+  }
+}

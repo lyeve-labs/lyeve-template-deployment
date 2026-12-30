@@ -1,0 +1,5 @@
+{
+  "name": "my-site",
+  "compatibility_date": "2026-11-13",
+  "assets": { "directory": "./dist/client", "not_found_handling": "404-page" }
+}

@@ -1,0 +1,44 @@
+# LyEve on Render: one web service that runs the engine and LyEve Console, a
+# disk for the signing key and uploaded media, and Render Postgres. Render
+# generates the secret, so there is nothing to fill in.
+#
+# LYEVE_RUN on the service chooses what it runs: console, engine or content.
+services:
+  - type: web
+    name: lyeve
+    runtime: docker
+    plan: 0.5c-512mb
+    dockerfilePath: ./container/Dockerfile
+    dockerContext: ./container
+    healthCheckPath: /readyz
+    autoDeployTrigger: "off"
+    disk:
+      name: lyeve-state
+      mountPath: /var/lib/lyeve
+      sizeGB: 1
+    envVars:
+      - key: LYEVE_RUN
+        value: console
+      - key: LYEVE_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: lyeve-db
+          property: connectionString
+      # Read by the database driver: refuse a connection without TLS.
+      - key: PGSSLMODE
+        value: require
+      - key: PORT
+        value: "10000"
+      # Render's edge names the visitor here. The last address it adds to
+      # X-Forwarded-For is one of its own.
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+
+databases:
+  - name: lyeve-db
+    plan: 0.1c-256mb
+    postgresMajorVersion: "16"
+    databaseName: lyeve
+    user: lyeve
+    ipAllowList: []
