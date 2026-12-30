@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## [Unreleased]
+
+### Added
 
 - One container that runs the engine, LyEve Console and a proxy on a single port, with three
   choices of what it publishes.
