@@ -1,0 +1,101 @@
+# LyEve on one server: the engine, LyEve Console, a proxy that gets TLS
+# certificates, and PostgreSQL. setup.sh writes the .env file this reads and
+# starts it. COMPOSE_PROFILES in that file leaves out the database or the
+# console.
+name: lyeve
+
+services:
+  db:
+    profiles: [database]
+    image: postgres:16
+    restart: unless-stopped
+    # The image carries a self-signed certificate, so the engine's connection
+    # is encrypted.
+    command:
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem
+      - -c
+      - ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
+    environment:
+      POSTGRES_USER: lyeve
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-}
+      POSTGRES_DB: lyeve
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U lyeve -d lyeve]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  engine:
+    image: ghcr.io/lyeve-labs/lyeve-core:0.70.0
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?run setup.sh first}
+      JWT_SECRET: ${JWT_SECRET}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      LYEVE_AUDIT_HMAC_KEY: ${LYEVE_AUDIT_HMAC_KEY}
+      LYEVE_CONSOLE_KEY: ${LYEVE_CONSOLE_KEY}
+      LYEVE_SETUP_TOKEN: ${LYEVE_SETUP_TOKEN}
+      LYEVE_LICENSE_KEY: ${LYEVE_LICENSE_KEY:-}
+      LYEVE_CONSOLE_URL: ${LYEVE_CONSOLE_URL:-}
+      LYEVE_BASE_URL: https://${LYEVE_DOMAIN}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://${LYEVE_DOMAIN}}
+      RATE_LIMIT_RPS: ${RATE_LIMIT_RPS:-100}
+      SECURE_COOKIE: "true"
+      TRUSTED_PROXIES: ${LYEVE_SUBNET:-172.28.0.0/24}
+    volumes:
+      - engine-state:/var/lib/lyeve
+      - uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+
+  console:
+    profiles: [console]
+    image: ghcr.io/lyeve-labs/lyeve-console:0.36.0
+    restart: unless-stopped
+    environment:
+      CORE_INTERNAL_URL: http://proxy:8080
+      CORE_API_INTERNAL_URL: http://proxy:8080
+      LYEVE_CONSOLE_KEY: ${LYEVE_CONSOLE_KEY}
+      PROTOCOL_HEADER: x-forwarded-proto
+      HOST_HEADER: x-forwarded-host
+      ADDRESS_HEADER: X-Forwarded-For
+      XFF_DEPTH: "1"
+    depends_on:
+      - proxy
+
+  proxy:
+    image: caddy:2.11.4-alpine
+    restart: unless-stopped
+    environment:
+      LYEVE_DOMAIN: ${LYEVE_DOMAIN}
+      LYEVE_RUN: ${LYEVE_RUN:-console}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      # Everything, on the server itself only. Reach it through an SSH tunnel.
+      - "127.0.0.1:${PRIVATE_PORT:-8080}:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      - engine
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${LYEVE_SUBNET:-172.28.0.0/24}
+
+volumes:
+  db-data:
+  engine-state:
+  uploads:
+  caddy-data:

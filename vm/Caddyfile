@@ -1,0 +1,62 @@
+(content_api) {
+	@content path /api/* /.well-known/* /healthz /readyz /startup
+	handle @content {
+		reverse_proxy engine:3002 {
+			header_up X-Forwarded-Proto https
+		}
+	}
+}
+
+(admin_api) {
+	handle /api/admin/* {
+		reverse_proxy engine:3001 {
+			header_up X-Forwarded-Proto https
+		}
+	}
+}
+
+(console) {
+	handle {
+		reverse_proxy console:3002
+	}
+}
+
+(closed) {
+	handle {
+		respond 404
+	}
+}
+
+# LYEVE_RUN picks what the public address answers.
+(run_console) {
+	import admin_api
+	import content_api
+	import console
+}
+
+(run_engine) {
+	import admin_api
+	import content_api
+	import closed
+}
+
+(run_content) {
+	handle /api/admin/* {
+		respond 404
+	}
+	import content_api
+	import closed
+}
+
+{$LYEVE_DOMAIN} {
+	import run_{$LYEVE_RUN}
+}
+
+# The console's server calls the engine here, and so does an administrator
+# through an SSH tunnel. Compose publishes it on the server's own loopback
+# address only.
+http://:8080 {
+	import admin_api
+	import content_api
+	import console
+}

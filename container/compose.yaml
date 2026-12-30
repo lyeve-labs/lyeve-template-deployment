@@ -1,0 +1,37 @@
+# The single container beside PostgreSQL, for a host that brings its own
+# proxy and TLS, such as Dokploy. Send the domain's traffic to port 8080 of
+# the lyeve service.
+services:
+  lyeve:
+    build: .
+    restart: unless-stopped
+    environment:
+      LYEVE_RUN: ${LYEVE_RUN:-console}
+      LYEVE_SECRET: ${LYEVE_SECRET:?set it to 32 or more random characters}
+      PUBLIC_URL: ${PUBLIC_URL:?set it to the https address people open}
+      DATABASE_URL: ${DATABASE_URL:-postgres://lyeve:${DB_PASSWORD}@db:5432/lyeve?sslmode=disable}
+    expose: ["8080"]
+    volumes:
+      - state:/var/lib/lyeve
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lyeve
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set it to a random password}
+      POSTGRES_DB: lyeve
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U lyeve -d lyeve]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  state:
+  db-data:

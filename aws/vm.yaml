@@ -1,0 +1,140 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: LyEve on one EC2 instance, with PostgreSQL on it or a database of your own.
+
+Parameters:
+  Domain:
+    Type: String
+    Default: ""
+    Description: The name people open. Point its DNS record at the Address output. Empty uses a free sslip.io name.
+  Run:
+    Type: String
+    Default: console
+    AllowedValues: [console, engine, content]
+    Description: console runs LyEve Console and both APIs, engine leaves the console out, content publishes the Content API alone.
+  DatabaseUrl:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: A database elsewhere, such as RDS. Empty runs PostgreSQL on the instance. It is stored in the instance's user data.
+  InstanceType:
+    Type: String
+    Default: t4g.small
+    AllowedValues: [t4g.small, t4g.medium, t4g.large, m7g.medium, m7g.large]
+  DiskSize:
+    Type: Number
+    Default: 20
+    MinValue: 10
+    Description: The disk in GiB. It holds the database and uploaded media.
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+
+Conditions:
+  HasDomain: !Not [!Equals [!Ref Domain, ""]]
+
+Resources:
+  Address:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+
+  Firewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: HTTP and HTTPS to LyEve
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+
+  # Session Manager opens a shell on the instance with no SSH port.
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref Role]
+
+  # A stack update that finds a newer Ubuntu image replaces the instance. Its
+  # disk holds the database, so the old instance and the disk are both kept.
+  Server:
+    Type: AWS::EC2::Instance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref Profile
+      SecurityGroupIds: [!GetAtt Firewall.GroupId]
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: !Ref DiskSize
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: false
+      Tags:
+        - { Key: Name, Value: !Ref AWS::StackName }
+      UserData:
+        Fn::Base64:
+          Fn::Sub:
+            - |
+              #!/bin/bash
+              export LYEVE_DOMAIN='${Name}'
+              export LYEVE_RUN='${Run}'
+              export DATABASE_URL='${DatabaseUrl}'
+
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              # The instance starts on another address and moves to its own.
+              for _ in $(seq 60); do
+                [ "$(curl -4fsS -m 5 https://checkip.amazonaws.com)" = '${Address}' ] && break
+                sleep 5
+              done
+              apt-get update -q
+              apt-get install -yq curl openssl docker.io docker-compose-v2
+              mkdir -p /opt/lyeve
+              curl -fsSL https://github.com/lyeve-labs/lyeve-template-deployment/archive/refs/heads/main.tar.gz |
+                tar -xz -C /opt/lyeve --strip-components=1
+              /opt/lyeve/vm/setup.sh
+            - Name: !If
+                - HasDomain
+                - !Ref Domain
+                - !Sub
+                  - ${Dashed}.sslip.io
+                  - Dashed: !Join ["-", !Split [".", !Ref Address]]
+
+  AddressAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt Address.AllocationId
+      InstanceId: !Ref Server
+
+Outputs:
+  Url:
+    Description: Opens a few minutes after the stack is ready.
+    Value: !If
+      - HasDomain
+      - !Sub https://${Domain}
+      - !Sub
+        - https://${Dashed}.sslip.io
+        - Dashed: !Join ["-", !Split [".", !Ref Address]]
+  Address:
+    Description: Point your domain's A record here.
+    Value: !Ref Address
+  SetupToken:
+    Description: Run this, then read the token the setup page asks for.
+    Value: !Sub >-
+      aws ssm start-session --target ${Server} --document-name AWS-StartInteractiveCommand
+      --parameters command="sudo grep LYEVE_SETUP_TOKEN /opt/lyeve/vm/.env"

@@ -1,0 +1,34 @@
+# The single container beside PostgreSQL on Coolify. Coolify fills in each
+# SERVICE_ value: the domain, the secret and the database password.
+services:
+  lyeve:
+    build: ../container
+    environment:
+      SERVICE_URL_LYEVE_8080: ""
+      PUBLIC_URL: ${SERVICE_URL_LYEVE}
+      LYEVE_RUN: ${LYEVE_RUN:-console}
+      LYEVE_SECRET: ${SERVICE_HEX_64_LYEVE}
+      DATABASE_URL: postgres://lyeve:${SERVICE_PASSWORD_64_DB}@db:5432/lyeve?sslmode=disable
+    volumes:
+      - state:/var/lib/lyeve
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: lyeve
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_64_DB}
+      POSTGRES_DB: lyeve
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U lyeve -d lyeve]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  state:
+  db-data:

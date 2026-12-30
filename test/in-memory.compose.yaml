@@ -1,0 +1,15 @@
+# Added to vm/compose.yaml by test/vm.sh. It keeps every volume in memory, so
+# a test run leaves no data behind.
+services:
+  db:
+    volumes: !reset []
+    tmpfs: [/var/lib/postgresql/data]
+  engine:
+    volumes: !reset []
+    tmpfs:
+      - /var/lib/lyeve:uid=65532,gid=65532,mode=700
+      - /app/uploads:uid=65532,gid=65532,mode=700
+  proxy:
+    volumes: !override
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs: [/data]

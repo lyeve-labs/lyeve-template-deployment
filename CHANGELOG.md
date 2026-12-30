@@ -1,0 +1,9 @@
+# Changelog
+
+## Unreleased
+
+- One container that runs the engine, LyEve Console and a proxy on a single port, with three
+  choices of what it publishes.
+- A setup script and Compose files for one server, with PostgreSQL on it or a database elsewhere.
+- Templates for Render, DigitalOcean, Google Cloud Run, Azure, AWS, Fly.io, Coolify and Dokploy.
+- Workflows that deploy a builder site to Vercel, Netlify and Cloudflare Workers.

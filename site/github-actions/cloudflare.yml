@@ -1,0 +1,67 @@
+# Builds a builder site and deploys it to Cloudflare Workers. Copy this file to
+# .github/workflows/cloudflare.yml in your site's repository, the one that holds
+# the starter.
+#
+# Cloudflare Workers cannot tell GitHub about a publish, so four times an hour the check
+# compares the engine's last publish with the one the live site shows, and
+# builds only when they differ. A push to main and a run you start by hand
+# always build. Start the first one by hand.
+#
+# Repository variables: LYEVE_ENGINE_URL, LYEVE_SITE_ID, LYEVE_SITE_URL,
+#                       CLOUDFLARE_ACCOUNT_ID
+# Repository secrets:   LYEVE_API_KEY, LYEVE_REGISTRY_KEY, CLOUDFLARE_API_TOKEN
+name: cloudflare
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "4,19,34,49 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .node-version
+      - run: pnpm install --frozen-lockfile
+
+      - id: check
+        name: Check for a new publish
+        run: node scripts/pages-check.mjs
+        env:
+          LYEVE_ENGINE_URL: ${{ vars.LYEVE_ENGINE_URL }}
+          LYEVE_SITE_ID: ${{ vars.LYEVE_SITE_ID }}
+          LYEVE_API_KEY: ${{ secrets.LYEVE_API_KEY }}
+          LYEVE_SITE_URL: ${{ vars.LYEVE_SITE_URL }}
+
+      - name: Build
+        if: steps.check.outputs.build == 'true'
+        run: pnpm build
+        env:
+          LYEVE_ENGINE_URL: ${{ vars.LYEVE_ENGINE_URL }}
+          LYEVE_SITE_ID: ${{ vars.LYEVE_SITE_ID }}
+          LYEVE_API_KEY: ${{ secrets.LYEVE_API_KEY }}
+          LYEVE_REGISTRY_KEY: ${{ secrets.LYEVE_REGISTRY_KEY }}
+          LYEVE_SITE_ENV: production
+
+      - name: Deploy
+        if: steps.check.outputs.build == 'true'
+        run: pnpm dlx wrangler@4.177.0 deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

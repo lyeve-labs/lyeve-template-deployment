@@ -1,0 +1,35 @@
+# LyEve on DigitalOcean App Platform: one service and a development database.
+# App Platform has no disks, so uploaded media needs a bucket: set the
+# STORAGE_S3 variables the documentation lists before you upload a file.
+spec:
+  name: lyeve
+  services:
+    - name: lyeve
+      git:
+        branch: main
+        repo_clone_url: https://github.com/lyeve-labs/lyeve-template-deployment.git
+      source_dir: container
+      dockerfile_path: container/Dockerfile
+      http_port: 8080
+      instance_count: 1
+      instance_size_slug: apps-s-1vcpu-1gb
+      health_check:
+        http_path: /readyz
+        initial_delay_seconds: 30
+        failure_threshold: 9
+      envs:
+        - key: LYEVE_RUN
+          value: console
+        - key: LYEVE_SECRET
+          scope: RUN_TIME
+          type: SECRET
+        - key: PUBLIC_URL
+          scope: RUN_TIME
+          value: ${APP_URL}
+        - key: DATABASE_URL
+          scope: RUN_TIME
+          value: ${lyeve-db.DATABASE_URL}
+  databases:
+    - name: lyeve-db
+      engine: PG
+      production: false
